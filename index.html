@@ -28,6 +28,8 @@ tr.ed td:first-child{box-shadow:inset 4px 0 var(--blue)}input.ch{border:2px soli
 .addr{width:45%}.nm{width:28%}.ids{width:225px}#more{width:min(440px,92vw);max-width:none}#mf label{display:block;margin-bottom:8px}#mf textarea{min-height:80px}td{vertical-align:top}.ids input+input{margin-top:4px}
 td textarea{min-height:0;display:block}.loc div{display:grid;grid-template-columns:96px 1fr 52px;gap:4px;margin-top:4px}
 tr.ed td{background:color-mix(in srgb,var(--blue) 12%,transparent)}input.ch,textarea.ch{border:2px solid var(--blue)}
+.rule{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;margin-top:8px}details{margin-top:8px}summary{cursor:pointer}
+#cp{width:min(600px,92vw);max-width:none}
 </style>
 </head>
 <body>
@@ -35,15 +37,20 @@ tr.ed td{background:color-mix(in srgb,var(--blue) 12%,transparent)}input.ch,text
 <header><div><h1>Delivery Organizer</h1><p>Transform raw delivery data into organized package records.</p></div><p class="ok">● Processed locally in your browser</p></header>
 <section>
 <textarea id="raw" aria-label="Raw delivery data" placeholder="AJ261218113140401&#10;Jefferson Ribeiro Silva&#10;Rua Coronel Fabriciano, Granja Portugal&#10;Fortaleza/CE, Rua Coronel Fabriciano 1137,&#10;60540-834"></textarea>
+<label>Neighborhoods (separated by commas)<input id="hoods"></label>
+<details><summary>Street replacements (<span id="rc">0</span>)</summary>
+<div class="rule"><input id="from" aria-label="Street as it arrives" placeholder="Street as it arrives, e.g. Rua Coronel Virgílio Nogueira Paes"><input id="to" aria-label="Replace with" placeholder="Replace with"><button id="addrule">Save</button></div>
+<div id="rules"></div></details>
 <div class="bar"><button class="p" id="go">Process Deliveries</button><button id="clear">Clear</button><span id="msg" role="status"></span></div>
 </section>
 <div id="sum"></div>
 <section>
-<div class="bar" style="margin:0 0 8px"><button class="p" id="csv">Export CSV</button><button id="add">Add package</button></div>
+<div class="bar" style="margin:0 0 8px"><button class="p" id="csv">Export CSV</button><button id="copy">Copy corrected data</button><button id="add">Add package</button></div>
 <div class="wrap"><table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table></div>
 </section>
 </main>
 <dialog id="more"><form method="dialog"><div id="mf"></div><div class="bar"><button class="p">Done</button></div></form></dialog>
+<dialog id="cp"><form method="dialog"><p>Automatic copy is blocked here. Select the text and copy it.</p><textarea id="cptext" readonly></textarea><div class="bar"><button class="p">Close</button></div></form></dialog>
 <dialog id="dlg"><form method="dialog"><p id="delq"></p><div class="bar"><button autofocus value="no">Cancel</button><button value="yes" class="danger">Delete</button></div></form></dialog>
 <script id="parser">
 const UF='AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO';
@@ -63,8 +70,11 @@ const streetType=s=>TYPES.find(t=>t[0].test(s));
 function splitDeliveries(text){
   const out=[];let cur=null;
   for(const original of text.split(/\r?\n/)){
-    const line=original.replace(/^\s*AJ(?:[ \t]*\d){8,}/i,m=>m.replace(/[ \t]/g,''));
-    const fixed=line!==original&&line!==original.trimStart();
+    const unnumbered=original.replace(/^\s*\d{1,4}\s*[.)\-]?\s*(?=AJ)/i,'');
+    const line=unnumbered.replace(/^\s*AJ(?:[ \t]*\d){8,}/i,m=>m.replace(/[ \t]/g,''));
+    const fixed=line!==unnumbered&&line!==unnumbered.trimStart();
+    const id=(line.match(AJ)||[''])[0],prev=cur&&cur.hasId?cur.lines[0].match(AJ)[0]:'';
+    if(id&&id.length<prev.length&&prev.startsWith(id)&&line.trim()===id&&cur.lines.slice(1).every(l=>!l.trim())){cur.raw.push(original);continue}
     if(AJ.test(line)){cur={hasId:true,fixed,lines:[line],raw:[original]};out.push(cur)}
     else if(cur){cur.lines.push(line);cur.raw.push(original)}
     else if(line.trim()){cur={hasId:false,lines:[line],raw:[original]};out.push(cur)}
@@ -121,17 +131,35 @@ function spell(s){
     return n<20?U[n]:T[Math.floor(n/10)-2]+(n%10?' e '+U[n%10]:'')});
 }
 function fullAddress(lines){
-  return lines.join('\n').replace(/^[ \t]*R\.?[ \t]*$/gim,'').replace(/(?<![\d*\/])\d{5}\s*[-.]?\s*\d{3}(?![\d*\/])/g,'')
+  return lines.join('\n').replace(/(?<!\b(?:casa|bloco|bl|quadra|qd|lote|apto|apartamento|sala)[ \t,]*\r?\n)^[ \t]*[A-Za-z]\.?[ \t]*$/gim,'').replace(/(?<![\d*\/])\d{5}\s*[-.]?\s*\d{3}(?![\d*\/])/g,'')
     .split('\n').map(l=>l.trim().replace(/^[\s,]+/,'').replace(/,[\s,]*$/,',')).filter(l=>l&&l!==',').join(' ').replace(/(?<!,) (?=[A-Za-zÀ-ÿ]+\/[A-Z]{2}\b)/g,', ').replace(/,(\s*,)+/g,',').replace(/,\s*$/,'');
 }
+let HOODS=['Granja Portugal','Granja Lisboa','Bom Jardim','Bonsucesso'];
+function findHood(text){
+  const acc={a:'[aáàâã]',e:'[eéê]',i:'[ií]',o:'[oóôõ]',u:'[uúü]',c:'[cç]'};let hood='',pos=Infinity;
+  for(const name of HOODS){
+    const pat=norm(name).replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/[aeiouc]/g,x=>acc[x]).replace(/ /g,'\\s+');
+    text=text.replace(new RegExp('(?<![A-Za-zÀ-ÿ])(?<!\\b(?:rua|r|r\\.|avenida|av|av\\.|travessa|tv\\.|trav\\.)\\s+)'+pat+'(?![A-Za-zÀ-ÿ])','gi'),(m,i)=>{if(i<pos){pos=i;hood=name}return ','});
+  }
+  return{hood,text};
+}
+let RULES=[];
+const streetPart=s=>s.split(/,| - /)[0].trim();
+function applyStreet(address){
+  const street=streetPart(address),rule=RULES.find(r=>canon(normalizeAddress(r[0]))===canon(street));
+  return rule?rule[1]+address.slice(street.length):address;
+}
 function extractAddress(text){
-  text=text.replace(/(,[ \t]*\d{1,2})[ \t]+(\d{2,3})(?=[ \t]*(,|$))/gm,'$1$2').replace(/^[ \t]*R\.?[ \t]*$/gim,'').replace(/\b(rua|avenida|av\.?|travessa|trav\.?|tv\.?|rodovia)[ \t]*\n\s*/gi,'$1 ');
+  text=text.replace(/(\d\/\d{1,2})[ \t]+(\d{2,3})(?!\d)/g,'$1$2').replace(/[ \t]+(?=R\.\s)/g,', ').replace(/,[ \t]*\d{1,4}(?:[ \t]+\d{1,4})+(?=[ \t]*(?:,|$))/gm,m=>{const n=m.slice(1).replace(/[ \t]/g,'');return n.length<=5?','+n:m}).replace(/(?<!\b(?:casa|bloco|bl|quadra|qd|lote|apto|apartamento|sala)[ \t,]*\r?\n)^[ \t]*[A-Za-z]\.?[ \t]*$/gim,'').replace(/\b(r\.|rua|avenida|av\.?|travessa|trav\.?|tv\.?|rodovia)[ \t]*\n\s*/gi,'$1 ');
   text=text.replace(/\blado[ \t]*\n\s*(?=[íi]mpar\b|par\b)/gi,'lado ');
+  text=text.replace(/(?<!(?<![A-Za-zÀ-ÿ])(?:[A-Za-z]|av|tv|trav|rod|nr|apto|apt|ap|bl|qd|lt|cj|dr|dra|sr|sra|prof|cel|cap|pe|sto|sta|cond|ed))\.(?=\s|$)/gim,',');
   const dash=new Set((text.match(/,\s*[-–]\s*[^,;\n]+/g)||[]).map(s=>norm(s.replace(/^,\s*[-–]\s*/,''))));
   text=text.replace(/(-\s*)?\b(de|do)\s+\d+(\/\d+)?\s+(a|ao|até)\s+(\d+(\/\d+)?|fim)/gi,' ')
     .replace(/(-\s*)?\b(até|a partir de)\s+\d+\/\d+/gi,' ').replace(/(-\s*)?(?<!\bdo )\blado\s+([íi]mpar|par)\b/gi,' ');
+  const known=findHood(text);
+  text=known.text.replace(/(?<![,;\s])[ \t]*\n\s*(?!\s|[,;]|(?:rua|r\.?|avenida|av\.?|travessa|trav\.?|tv\.?|rodovia)\s)/gi,' ');
   const segs=text.split(/[,;\n]|\s[-–]\s|[-–](?=\s*(?:$|[,\n]))/m).map(s=>s.replace(/^[\s\-–.]+|[\s\-–]+$/g,'').replace(/\s+/g,' ')).filter(Boolean);
-  let street='',hood='';const nums=[],comps=[],unknown=[],notes=[];
+  let street='',hood=known.hood;const nums=[],comps=[],unknown=[],notes=[];
   const addNum=n=>{n=n.toUpperCase().replace(/^0+(?=\d)/,'');if(!nums.includes(n))nums.push(n)};
   let afterStreet=false;
   for(let seg of segs){
@@ -161,6 +189,7 @@ function extractAddress(text){
   }
   if(nums.length>1)notes.push(['address','Conflicting house numbers: '+nums.join(', ')+'.']);
   if(!hood)notes.push(['address','Neighborhood not identified.']);
+  else if(!HOODS.some(x=>norm(x)===norm(hood)))notes.push(['address','Neighborhood "'+hood+'" is not in your list. Check it or add it to the list.']);
   const address=[[spell(street),nums[0]].filter(Boolean).join(', '),hood].filter(Boolean).join(' - ');
   return{address,complement:extractComplement(comps),notes};
 }
@@ -174,7 +203,7 @@ function parseDelivery(block){
   if(ids.extra.length)notes.push(['secondaryId','Extra tracking codes: '+ids.extra.join(', ')+'.']);
   if(block.fixed)notes.push(['packageId','Spaces were removed from the package ID. Please check it.']);
   if(!block.hasId)notes.push(['packageId','Text before the first AJ code could not be assigned to a package.']);
-  return{packageId:ids.packageId,secondaryId:ids.secondaryId,name,address:a.address,complement:fullAddress(name?ids.rest.slice(1):ids.rest),zipCode:zip.zipCode,city:cs.city,state:cs.state,notes};
+  return{extra:a.complement,packageId:ids.packageId,secondaryId:ids.secondaryId,name,address:a.address,complement:fullAddress(name?ids.rest.slice(1):ids.rest),zipCode:zip.zipCode,city:cs.city,state:cs.state,notes};
 }
 function validateDelivery(d){
   const red=[],yellow=[];let noNum=false;
@@ -189,6 +218,16 @@ function validateDelivery(d){
   return{level:red.length||d.notes.some(n=>n[1].startsWith('Different street'))?'r':noNum||d.notes.some(n=>/^(Conflicting house|House number)/.test(n[1]))?'n':yellow.length?'w':'ok',messages:red.concat(yellow)};
 }
 const COLS=[['address','Endereco',260],['name','Nome',180],['packageId','ID do Pacote',170],['secondaryId','ID Secundario',160],['complement','Complemento',320],['zipCode','CEP',95],['city','Cidade',110],['state','Estado',60]];
+function toRaw(list){
+  return list.map(d=>{
+    const raw=d.raw||'',num=raw.match(/^\s*(\d{1,4})\s*[.)\-]?\s*AJ/i),phone=raw.split('\n').map(l=>l.trim()).filter(l=>PHONE.test(l));
+    const m=d.address.match(/^(.*?)(?:,\s*([^,]*?))?(?:\s-\s(.*))?$/),street=m[1],number=m[2]||'',hood=m[3]||'';
+    const extra=d.orig&&d.complement!==d.orig.complement?d.complement:d.extra||'';
+    const city=d.city&&d.state?d.city+'/'+d.state:d.city;
+    return[(num?num[1]+' ':'')+d.packageId,d.secondaryId,'',d.name,[street,hood].filter(Boolean).join(', '),[city,street,number,extra].filter(Boolean).join(', ')+',',d.zipCode,...phone]
+      .filter((l,i)=>i===2||(l&&l!==',')).join('\n');
+  }).join('\n\n');
+}
 function toCsv(list){
   const q=v=>/[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
   return '\ufeff'+[COLS.map(c=>c[1])].concat(list.map(d=>COLS.map(c=>q(d[c[0]])))).map(r=>r.join(',')).join('\r\n');
@@ -223,10 +262,10 @@ $('go').onclick=()=>{
   if(!$('raw').value.trim())return say('Paste delivery data first.');
   if(list.length&&!$('go').dataset.sure){$('go').dataset.sure=1;return say('This replaces the table and your edits. Click again to confirm.')}
   delete $('go').dataset.sure;
-  list=splitDeliveries($('raw').value).map(b=>({id:++seq,raw:b.raw.join('\n').trim(),...parseDelivery(b)}));list.forEach(d=>d.orig={...d});open=null;render();say(list.length+' packages processed.');
+  list=splitDeliveries($('raw').value).map(b=>({id:++seq,raw:b.raw.join('\n').trim(),...parseDelivery(b)}));list.forEach(d=>{d.address=applyStreet(d.address);d.orig={...d}});open=null;render();say(list.length+' packages processed.');
 };
 $('clear').onclick=()=>{$('raw').value='';list=[];delete $('go').dataset.sure;render();say('')};
-$('add').onclick=()=>{list.push({id:++seq,notes:[],orig:Object.fromEntries(COLS.map(c=>[c[0],''])),...Object.fromEntries(COLS.map(c=>[c[0],'']))});render()};
+$('add').onclick=()=>{list.push({id:++seq,notes:[],extra:'',orig:Object.fromEntries(COLS.map(c=>[c[0],''])),...Object.fromEntries(COLS.map(c=>[c[0],'']))});render()};
 $('rows').oninput=e=>{
   const tr=e.target.closest('tr'),d=list.find(x=>x.id==tr.dataset.id),f=e.target.dataset.f;
   d[f]=f==='state'?e.target.value.toUpperCase():e.target.value;
@@ -250,6 +289,31 @@ $('more').oninput=e=>{
 };
 $('more').onclose=()=>render();
 $('dlg').onclose=()=>{if($('dlg').returnValue==='yes'){list=list.filter(x=>x!==pending);render()}$('dlg').returnValue='';pending=null};
+try{const s=JSON.parse(localStorage.getItem('hoods'));if(Array.isArray(s)&&s.length)HOODS=s}catch(e){}
+$('hoods').value=HOODS.join(', ');
+$('hoods').oninput=()=>{HOODS=$('hoods').value.split(',').map(x=>x.trim()).filter(Boolean);try{localStorage.setItem('hoods',JSON.stringify(HOODS))}catch(e){}};
+try{const s=JSON.parse(localStorage.getItem('streets'));if(Array.isArray(s))RULES=s.filter(r=>Array.isArray(r)&&r[0]&&r[1])}catch(e){}
+function showRules(){
+  $('rc').textContent=RULES.length;
+  $('rules').innerHTML=RULES.map((r,i)=>'<div class="bar"><span>'+esc(r[0])+' → <b>'+esc(r[1])+'</b></span><button data-i="'+i+'" aria-label="Remove replacement">✕</button></div>').join('');
+}
+function saveRules(){showRules();try{localStorage.setItem('streets',JSON.stringify(RULES));return true}catch(e){return false}}
+$('addrule').onclick=()=>{
+  const from=normalizeAddress(streetPart($('from').value)),to=normalizeAddress(streetPart($('to').value));
+  if(!from||!to)return say('Fill in both street names.');
+  RULES=RULES.filter(r=>canon(r[0])!==canon(from)).concat([[from,to]]);
+  list.forEach(d=>{d.address=applyStreet(d.address);d.orig.address=applyStreet(d.orig.address)});
+  $('from').value=$('to').value='';render();
+  say(saveRules()?'Replacement saved.':'Replacement applied, but this browser could not save it.');
+};
+$('rules').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;RULES.splice(+i,1);saveRules();say('Replacement removed. Process again to restore the original name.')};
+showRules();
+$('copy').onclick=async()=>{
+  if(!list.length)return say('There are no packages to copy.');
+  const text=toRaw(list);
+  try{await navigator.clipboard.writeText(text);say(list.length+' packages copied.')}
+  catch(e){$('cptext').value=text;$('cp').showModal();$('cptext').select();if(document.execCommand('copy')){$('cp').close();say(list.length+' packages copied.')}}
+};
 const dl=window.claude?window.claude.use('downloads'):Promise.resolve(null);
 $('csv').onclick=async()=>{
   if(!list.length)return say('There are no packages to export.');
